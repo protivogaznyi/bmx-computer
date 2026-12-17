@@ -1,0 +1,400 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.2'
+
+      - name: Generate project files
+        run: |
+          mkdir -p app/src/main/java/com/example/bmxcomputer
+          mkdir -p app/src/main/res/layout
+          mkdir -p app/src/main/res/values
+
+          cat > settings.gradle << 'EOF_SETTINGS'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "BMXComputer"
+          include ':app'
+          EOF_SETTINGS
+
+          cat > build.gradle << 'EOF_BUILD'
+          plugins {
+              id 'com.android.application' version '8.2.2' apply false
+              id 'org.jetbrains.kotlin.android' version '1.9.22' apply false
+          }
+          EOF_BUILD
+
+          cat > gradle.properties << 'EOF_GRADLEPROPS'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          EOF_GRADLEPROPS
+
+          cat > app/build.gradle << 'EOF_APPBUILD'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+
+          android {
+              namespace 'com.example.bmxcomputer'
+              compileSdk 34
+
+              defaultConfig {
+                  applicationId "com.example.bmxcomputer"
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = '17' }
+          }
+
+          dependencies {
+              implementation 'androidx.appcompat:appcompat:1.6.1'
+              implementation 'androidx.core:core-ktx:1.12.0'
+          }
+          EOF_APPBUILD
+
+          cat > app/src/main/AndroidManifest.xml << 'EOF_MANIFEST'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
+
+              <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+              <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />
+
+              <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
+                  android:usesPermissionFlags="neverForLocation" />
+              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+
+              <application
+                  android:allowBackup="true"
+                  android:label="BMX Computer"
+                  android:theme="@style/AppTheme">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF_MANIFEST
+
+          cat > app/src/main/res/layout/activity_main.xml << 'EOF_LAYOUT'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:orientation="vertical"
+              android:gravity="center"
+              android:padding="24dp"
+              android:background="#000000">
+
+              <TextView
+                  android:id="@+id/speedText"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:text="0.0 км/ч"
+                  android:textColor="#FFFFFF"
+                  android:textSize="64sp"
+                  android:textStyle="bold" />
+
+              <TextView
+                  android:id="@+id/distanceText"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="24dp"
+                  android:text="0.00 км"
+                  android:textColor="#AAAAAA"
+                  android:textSize="36sp" />
+
+              <TextView
+                  android:id="@+id/statusText"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="48dp"
+                  android:text="Инициализация..."
+                  android:textColor="#666666"
+                  android:textSize="14sp" />
+
+          </LinearLayout>
+          EOF_LAYOUT
+
+          cat > app/src/main/res/values/themes.xml << 'EOF_THEMES'
+          <resources>
+              <style name="AppTheme" parent="Theme.AppCompat.NoActionBar" />
+          </resources>
+          EOF_THEMES
+
+          cat > app/src/main/java/com/example/bmxcomputer/MainActivity.kt << 'EOF_KOTLIN'
+          package com.example.bmxcomputer
+
+          import android.Manifest
+          import android.annotation.SuppressLint
+          import android.bluetooth.*
+          import android.bluetooth.le.ScanCallback
+          import android.bluetooth.le.ScanResult
+          import android.content.Context
+          import android.content.pm.PackageManager
+          import android.os.Build
+          import android.os.Bundle
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.core.app.ActivityCompat
+          import androidx.core.content.ContextCompat
+          import java.nio.ByteBuffer
+          import java.nio.ByteOrder
+          import java.util.UUID
+
+          class MainActivity : AppCompatActivity() {
+
+              private lateinit var speedText: TextView
+              private lateinit var distanceText: TextView
+              private lateinit var statusText: TextView
+
+              private var bluetoothAdapter: BluetoothAdapter? = null
+              private var bluetoothGatt: BluetoothGatt? = null
+              private var txCharacteristic: BluetoothGattCharacteristic? = null
+              private var scanning = false
+
+              companion object {
+                  private const val DEVICE_NAME = "BMX-Computer"
+                  private val SERVICE_UUID: UUID = UUID.fromString("6E400001-B5A3-F393-E0A9-E50E24DCCA9E")
+                  private val TX_CHAR_UUID: UUID = UUID.fromString("6E400003-B5A3-F393-E0A9-E50E24DCCA9E")
+                  private val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+                  private const val REQ_PERMISSIONS = 1
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContentView(R.layout.activity_main)
+
+                  speedText = findViewById(R.id.speedText)
+                  distanceText = findViewById(R.id.distanceText)
+                  statusText = findViewById(R.id.statusText)
+
+                  bluetoothAdapter =
+                      (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
+
+                  if (hasPermissions()) startScan() else requestPermissions()
+              }
+
+              private fun requiredPermissions(): Array<String> =
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                      arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+                  } else {
+                      arrayOf(
+                          Manifest.permission.BLUETOOTH,
+                          Manifest.permission.BLUETOOTH_ADMIN,
+                          Manifest.permission.ACCESS_FINE_LOCATION
+                      )
+                  }
+
+              private fun hasPermissions(): Boolean = requiredPermissions().all {
+                  ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+              }
+
+              private fun requestPermissions() {
+                  ActivityCompat.requestPermissions(this, requiredPermissions(), REQ_PERMISSIONS)
+              }
+
+              override fun onRequestPermissionsResult(
+                  requestCode: Int, permissions: Array<out String>, grantResults: IntArray
+              ) {
+                  super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+                  if (requestCode == REQ_PERMISSIONS && hasPermissions()) startScan()
+                  else Toast.makeText(this, "Нужны разрешения Bluetooth", Toast.LENGTH_LONG).show()
+              }
+
+              @SuppressLint("MissingPermission")
+              private fun startScan() {
+                  if (bluetoothAdapter == null || !bluetoothAdapter!!.isEnabled) {
+                      statusText.text = "Включите Bluetooth"
+                      return
+                  }
+                  statusText.text = "Поиск $DEVICE_NAME..."
+                  scanning = true
+                  bluetoothAdapter!!.bluetoothLeScanner?.startScan(scanCallback)
+              }
+
+              @SuppressLint("MissingPermission")
+              private fun stopScan() {
+                  if (scanning) {
+                      bluetoothAdapter?.bluetoothLeScanner?.stopScan(scanCallback)
+                      scanning = false
+                  }
+              }
+
+              private val scanCallback = object : ScanCallback() {
+                  @SuppressLint("MissingPermission")
+                  override fun onScanResult(callbackType: Int, result: ScanResult) {
+                      val name = result.device.name ?: result.scanRecord?.deviceName
+                      val hasService = result.scanRecord?.serviceUuids
+                          ?.any { it.uuid == SERVICE_UUID } == true
+
+                      if (name == DEVICE_NAME || hasService) {
+                          stopScan()
+                          statusText.text = "Подключение..."
+                          bluetoothGatt = result.device.connectGatt(
+                              this@MainActivity, false, gattCallback, BluetoothDevice.TRANSPORT_LE
+                          )
+                      }
+                  }
+              }
+
+              private val gattCallback = object : BluetoothGattCallback() {
+
+                  @SuppressLint("MissingPermission")
+                  override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+                      runOnUiThread {
+                          when (newState) {
+                              BluetoothProfile.STATE_CONNECTED -> {
+                                  statusText.text = "Подключено, обнаружение сервисов..."
+                                  gatt.discoverServices()
+                              }
+                              BluetoothProfile.STATE_DISCONNECTED -> {
+                                  statusText.text = "Отключено. Поиск..."
+                                  gatt.close()
+                                  bluetoothGatt = null
+                                  startScan()
+                              }
+                          }
+                      }
+                  }
+
+                  @SuppressLint("MissingPermission")
+                  override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+                      if (status != BluetoothGatt.GATT_SUCCESS) {
+                          runOnUiThread { statusText.text = "Ошибка discovery: $status" }
+                          return
+                      }
+                      val ch = gatt.getService(SERVICE_UUID)?.getCharacteristic(TX_CHAR_UUID)
+                      if (ch == null) {
+                          runOnUiThread { statusText.text = "Характеристика не найдена" }
+                          return
+                      }
+                      txCharacteristic = ch
+
+                      gatt.setCharacteristicNotification(ch, true)
+                      val cccd = ch.getDescriptor(CCCD_UUID)
+                      if (cccd == null) {
+                          runOnUiThread { statusText.text = "CCCD не найден" }
+                          return
+                      }
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                          gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+                      } else {
+                          @Suppress("DEPRECATION")
+                          cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                          @Suppress("DEPRECATION")
+                          gatt.writeDescriptor(cccd)
+                      }
+                  }
+
+                  override fun onDescriptorWrite(
+                      gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int
+                  ) {
+                      runOnUiThread {
+                          statusText.text =
+                              if (status == BluetoothGatt.GATT_SUCCESS) "Ожидание данных..."
+                              else "Ошибка подписки: $status"
+                      }
+                  }
+
+                  @Deprecated("Deprecated in API 33")
+                  @Suppress("DEPRECATION")
+                  override fun onCharacteristicChanged(
+                      gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic
+                  ) {
+                      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                          characteristic.value?.let { handlePacket(it) }
+                      }
+                  }
+
+                  override fun onCharacteristicChanged(
+                      gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray
+                  ) {
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                          handlePacket(value)
+                      }
+                  }
+              }
+
+              private fun handlePacket(value: ByteArray) {
+                  if (value.size < 18) return
+
+                  val buf = ByteBuffer.wrap(value).order(ByteOrder.LITTLE_ENDIAN)
+                  buf.int
+                  val tripMm = buf.int
+                  val speedCenti = buf.short.toInt() and 0xFFFF
+                  buf.short
+                  buf.int
+                  buf.short
+
+                  val speedKmh = speedCenti / 100f
+                  val distanceKm = tripMm / 1_000_000f
+
+                  runOnUiThread {
+                      speedText.text = "%.1f км/ч".format(speedKmh)
+                      distanceText.text = "%.2f км".format(distanceKm)
+                  }
+              }
+
+              override fun onDestroy() {
+                  super.onDestroy()
+                  stopScan()
+                  bluetoothGatt?.close()
+              }
+          }
+          EOF_KOTLIN
+
+      - name: Build APK
+        run: gradle assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
